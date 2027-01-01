@@ -12,6 +12,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      jar_name: ${{ steps.jar.outputs.name }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -23,5 +25,158 @@ jobs:
           java-version: '21'
           cache: maven
 
+      - name: Set up Maven
+        uses: stCarolas/setup-maven@v5
+        with:
+          maven-version: '3.9.9'
+
       - name: Build and test
-        run: ./mvnw -B verify
+        run: mvn -B verify
+
+      - name: Identify build JAR
+        id: jar
+        shell: bash
+        run: |
+          JAR_NAME="$(mvn -q -DforceStdout help:evaluate -Dexpression=project.build.finalName).jar"
+          if [[ -z "$JAR_NAME" || "$JAR_NAME" == *[!a-zA-Z0-9._+-]* || ! -f "target/$JAR_NAME" ]]; then
+            echo "Unable to identify the built JAR in target" >&2
+            exit 1
+          fi
+          echo "name=$JAR_NAME" >> "$GITHUB_OUTPUT"
+          
+      - name: Get project version
+        id: version
+        shell: bash
+        run: |
+          version="$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Extract Maven project metadata
+        id: maven_metadata
+        shell: bash
+        run: |
+          GROUP_ID="$(mvn -q -DforceStdout help:evaluate -Dexpression=project.groupId)"
+          ARTIFACT_ID="$(mvn -q -DforceStdout help:evaluate -Dexpression=project.artifactId)"
+          VERSION="$(mvn -q -DforceStdout help:evaluate -Dexpression=project.version)"
+          PACKAGING="$(mvn -q -DforceStdout help:evaluate -Dexpression=project.packaging)"
+          PROJECT_NAME="$(mvn -q -DforceStdout help:evaluate -Dexpression=project.name)"
+          DESCRIPTION="$(mvn -q -DforceStdout help:evaluate -Dexpression=project.description)"
+          FINAL_NAME="$(mvn -q -DforceStdout help:evaluate -Dexpression=project.build.finalName)"
+          BUILD_DIRECTORY="$(mvn -q -DforceStdout help:evaluate -Dexpression=project.build.directory)"
+          SOURCE_DIRECTORY="$(mvn -q -DforceStdout help:evaluate -Dexpression=project.build.sourceDirectory)"
+          CLASSES_DIRECTORY="$(mvn -q -DforceStdout help:evaluate -Dexpression=project.build.outputDirectory)"
+          
+          JAR_NAME="${FINAL_NAME}.jar"
+          if [[ -z "$FINAL_NAME" || "$JAR_NAME" == *[!a-zA-Z0-9._+-]* || ! -f "$BUILD_DIRECTORY/$JAR_NAME" ]]; then
+            echo "Unable to identify the built JAR in $BUILD_DIRECTORY" >&2
+            exit 1
+          fi
+          
+          echo "group_id=$GROUP_ID" >> "$GITHUB_OUTPUT"
+          echo "artifact_id=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "packaging=$PACKAGING" >> "$GITHUB_OUTPUT"
+          echo "project_name=$PROJECT_NAME" >> "$GITHUB_OUTPUT"
+          echo "final_name=$FINAL_NAME" >> "$GITHUB_OUTPUT"
+          echo "build_directory=$BUILD_DIRECTORY" >> "$GITHUB_OUTPUT"
+          echo "source_directory=$SOURCE_DIRECTORY" >> "$GITHUB_OUTPUT"
+          echo "classes_directory=$CLASSES_DIRECTORY" >> "$GITHUB_OUTPUT"
+          echo "jar_name=$JAR_NAME" >> "$GITHUB_OUTPUT"
+          
+          # Use multiline output syntax for the description.
+          DELIMITER="$(uuidgen)"
+          {
+            echo "description<<$DELIMITER"
+            printf '%s\n' "$DESCRIPTION"
+            echo "$DELIMITER"
+          } >> "$GITHUB_OUTPUT"
+          
+      - name: Print Maven project metadata
+        shell: bash
+        env:
+          GROUP_ID: ${{ steps.maven_metadata.outputs.group_id }}
+          ARTIFACT_ID: ${{ steps.maven_metadata.outputs.artifact_id }}
+          VERSION: ${{ steps.maven_metadata.outputs.version }}
+          PACKAGING: ${{ steps.maven_metadata.outputs.packaging }}
+          PROJECT_NAME: ${{ steps.maven_metadata.outputs.project_name }}
+          DESCRIPTION: ${{ steps.maven_metadata.outputs.description }}
+          FINAL_NAME: ${{ steps.maven_metadata.outputs.final_name }}
+          BUILD_DIRECTORY: ${{ steps.maven_metadata.outputs.build_directory }}
+          SOURCE_DIRECTORY: ${{ steps.maven_metadata.outputs.source_directory }}
+          CLASSES_DIRECTORY: ${{ steps.maven_metadata.outputs.classes_directory }}
+          JAR_NAME: ${{ steps.maven_metadata.outputs.jar_name }}
+        run: |
+          printf 'Group ID: %s\n' "$GROUP_ID"
+          printf 'Artifact ID: %s\n' "$ARTIFACT_ID"
+          printf 'Version: %s\n' "$VERSION"
+          printf 'Packaging: %s\n' "$PACKAGING"
+          printf 'Project name: %s\n' "$PROJECT_NAME"
+          printf 'Description: %s\n' "$DESCRIPTION"
+          printf 'Final name: %s\n' "$FINAL_NAME"
+          printf 'Build directory: %s\n' "$BUILD_DIRECTORY"
+          printf 'Source directory: %s\n' "$SOURCE_DIRECTORY"
+          printf 'Classes directory: %s\n' "$CLASSES_DIRECTORY"
+          printf 'JAR name: %s\n' "$JAR_NAME"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-artifacts
+          path: target/${{ steps.jar.outputs.name }}
+          if-no-files-found: error
+
+  publish:
+    runs-on: ubuntu-latest
+    needs: build
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    env:
+      CONTAINER_REGISTRY: ${{ vars.CONTAINER_REGISTRY }}
+      NAMESPACE: ${{ vars.NAMESPACE }}
+      IMAGE_NAME: ${{ vars.IMAGE_NAME }}
+      CONTAINER_REGISTRY_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      CONTAINER_REGISTRY_PASSWORD: ${{ secrets.DOCKERHUB_TOKEN }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Check registry configuration
+        shell: bash
+        run: |
+          if [[ -z "$CONTAINER_REGISTRY" || -z "$NAMESPACE" || -z "$IMAGE_NAME" ||
+                -z "$CONTAINER_REGISTRY_USERNAME" || -z "$CONTAINER_REGISTRY_PASSWORD" ]]; then
+            echo "Docker Hub registry variables and credentials must be configured" >&2
+            exit 1
+          fi
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: build-artifacts
+          path: target
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.CONTAINER_REGISTRY }}/${{ env.NAMESPACE }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch,suffix=-{{sha}}
+            type=ref,event=pr
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.CONTAINER_REGISTRY }}
+          username: ${{ env.CONTAINER_REGISTRY_USERNAME }}
+          password: ${{ env.CONTAINER_REGISTRY_PASSWORD }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          build-args: |
+            JAR_FILE=target/${{ needs.build.outputs.jar_name }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
