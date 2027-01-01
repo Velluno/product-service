@@ -144,6 +144,16 @@ jobs:
       - name: Check registry configuration
         shell: bash
         run: |
+          missing=0
+          [[ -n "$CONTAINER_REGISTRY" ]] || { echo "::error::Missing variable CONTAINER_REGISTRY"; missing=1; }
+          [[ -n "$IMAGE_NAME" ]] || { echo "::error::Missing variable DOCKER_IMAGE_NAME"; missing=1; }
+          [[ -n "$CONTAINER_REGISTRY_USERNAME" ]] || { echo "::error::Missing secret DOCKER_HUB_USERNAME"; missing=1; }
+          [[ -n "$CONTAINER_REGISTRY_PASSWORD" ]] || { echo "::error::Missing secret DOCKER_HUB_TOKEN"; missing=1; }
+          exit "$missing"
+
+      - name: Check registry configuration
+        shell: bash
+        run: |
           if [[ -z "$CONTAINER_REGISTRY" || -z "$NAMESPACE" || -z "$IMAGE_NAME" ||
                 -z "$CONTAINER_REGISTRY_USERNAME" || -z "$CONTAINER_REGISTRY_PASSWORD" ]]; then
             echo "Docker Hub registry variables and credentials must be configured" >&2
