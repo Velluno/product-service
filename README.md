@@ -23,6 +23,9 @@ on port 8080 by default; override `SERVER_PORT` when running multiple services l
 probes are at `/actuator/health/liveness` and `/actuator/health/readiness`; OpenAPI is available at
 `/v3/api-docs` and Swagger UI at `/swagger-ui/index.html`. Readiness fails when the database is unavailable.
 
+GitHub Actions runs `./mvnw -B verify` when a pull request is opened or updated and on pushes to
+`main`. The workflow builds and tests only; it does not publish an image or deploy the service.
+
 ## Container and Kubernetes
 
 ```sh
