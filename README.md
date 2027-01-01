@@ -26,14 +26,18 @@ probes are at `/actuator/health/liveness` and `/actuator/health/readiness`; Open
 GitHub Actions runs `mvn -B verify` when a pull request is opened or updated and on pushes to
 `main`. It publishes the verified JAR as a Docker image on main pushes and same-repository pull
 requests; pull requests from forks build and test without publishing. Main images receive
-`main-<short-sha>` and `latest` tags, while pull request images receive `pr-<number>` tags. The
-workflow does not deploy the service.
+`main-<short-sha>` and `latest` tags, while pull request images receive `pr-<number>` tags. Main
+pushes also deploy the chart to Kubernetes.
 
 Configure GitHub Actions variables `CONTAINER_REGISTRY` (for example, `docker.io`), `NAMESPACE`,
-and `IMAGE_NAME`, plus secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` with permission to push
+and `DOCKER_IMAGE_NAME`, plus secrets `DOCKER_HUB_USERNAME` and `DOCKER_HUB_TOKEN` with permission to push
 the image. The workflow resolves Maven's `project.build.finalName`, exposes the JAR filename as a
 build-job output, and transfers the JAR to the image build without rebuilding it. The uploaded
 artifact is named `<artifactId>-<version>`.
+
+Configure `KUBERNETES_URL` and `KUBERNETES_SECRET` GitHub Secrets for the service-account
+Kubernetes context used by the deploy job. The workflow installs the `product-service` release in
+the `tst` namespace with 2 replicas and the image repository/tag produced by the publish job.
 
 ## Container and Kubernetes
 

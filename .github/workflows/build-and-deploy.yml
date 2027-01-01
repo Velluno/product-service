@@ -131,9 +131,12 @@ jobs:
     runs-on: ubuntu-latest
     needs: build
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    outputs:
+      docker-repository: ${{ steps.image.outputs.repository }}
+      docker-tag: ${{ steps.image.outputs.tag }}
     env:
       CONTAINER_REGISTRY: ${{ vars.CONTAINER_REGISTRY }}
-      NAMESPACE: ${{ secrets.DOCKER_HUB_USERNAME }}
+      NAMESPACE: ${{ vars.NAMESPACE }}
       IMAGE_NAME: ${{ vars.DOCKER_IMAGE_NAME }}
       CONTAINER_REGISTRY_USERNAME: ${{ secrets.DOCKER_HUB_USERNAME }}
       CONTAINER_REGISTRY_PASSWORD: ${{ secrets.DOCKER_HUB_TOKEN }}
@@ -146,6 +149,7 @@ jobs:
         run: |
           missing=0
           [[ -n "$CONTAINER_REGISTRY" ]] || { echo "::error::Missing variable CONTAINER_REGISTRY"; missing=1; }
+          [[ -n "$NAMESPACE" ]] || { echo "::error::Missing variable NAMESPACE"; missing=1; }
           [[ -n "$IMAGE_NAME" ]] || { echo "::error::Missing variable DOCKER_IMAGE_NAME"; missing=1; }
           [[ -n "$CONTAINER_REGISTRY_USERNAME" ]] || { echo "::error::Missing secret DOCKER_HUB_USERNAME"; missing=1; }
           [[ -n "$CONTAINER_REGISTRY_PASSWORD" ]] || { echo "::error::Missing secret DOCKER_HUB_TOKEN"; missing=1; }
@@ -172,9 +176,21 @@ jobs:
         with:
           images: ${{ env.CONTAINER_REGISTRY }}/${{ env.NAMESPACE }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=ref,event=branch,suffix=-{{sha}}
+            type=sha,prefix=main-,format=short,enable=${{ github.ref == 'refs/heads/main' }}
             type=ref,event=pr
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+
+      - name: Identify published image
+        id: image
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == "refs/heads/main" ]]; then
+            tag="main-${GITHUB_SHA::7}"
+          else
+            tag="pr-${{ github.event.pull_request.number }}"
+          fi
+          echo "repository=${CONTAINER_REGISTRY}/${NAMESPACE}/${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Log in to Docker Hub
         uses: docker/login-action@v3
@@ -192,3 +208,39 @@ jobs:
             JAR_FILE=target/${{ needs.build.outputs.jar_name }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+  deploy:
+    name: Deploy to Kubernetes
+    runs-on: ubuntu-latest
+    needs:
+      - build
+      - publish
+    if: github.event_name != 'pull_request'
+    env:
+      NAMESPACE: vl
+      RELEASE_NAME: product-service
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Set the Kubernetes context
+        uses: azure/k8s-set-context@v4
+        with:
+          method: service-account
+          k8s-url: ${{ secrets.KUBERNETES_URL }}
+          k8s-secret: ${{ secrets.KUBERNETES_SECRET }}
+
+      - name: Deploy with Helm
+        run: |
+          helm upgrade --install "${RELEASE_NAME}" ./helm/product-service \
+            --namespace "${NAMESPACE}" \
+            --create-namespace \
+            --atomic \
+            --wait \
+            --timeout 5m \
+            --set-string replicaCount=1 \
+            --set-string image.repository="${{ needs.publish.outputs.docker-repository }}" \
+            --set-string image.tag="${{ needs.publish.outputs.docker-tag }}"
